@@ -39,17 +39,43 @@ typedef BOOL(WINAPI *CreateProcessW_t)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES,
 static CreateProcessA_t real_CreateProcessA;
 static CreateProcessW_t real_CreateProcessW;
 
+/*
+ * Chromium switches forced onto webwallpaper64.exe (WE's CEF host for web
+ * wallpapers); CEF reads them from GetCommandLineW() and propagates them to
+ * its child processes.
+ *
+ * --no-sandbox: Chromium's sandbox launches some children inside an
+ *   AppContainer, which calls userenv!DeriveAppContainerSidFromAppContainerName.
+ *   Wine doesn't implement it, so the delay-load throws 0xC06D007F and kills
+ *   the browser process ("Wallpaper Engine crashed", kernelbase.dll). Wine
+ *   enforces none of the sandbox's tokens anyway, and WE already passes this
+ *   to wallpaperui.exe itself.
+ *
+ * --disable-direct-composition: otherwise the GPU process presents through
+ *   DirectComposition, which never reaches a Vulkan swapchain under DXVK, so
+ *   the capture layer sees no frames. Without it Chromium falls back to a
+ *   plain DXGI HWND swapchain.
+ */
+#define WEBWALLPAPER_EXTRA_ARGS_A " --no-sandbox --disable-direct-composition"
+#define WEBWALLPAPER_EXTRA_ARGS_W L" --no-sandbox --disable-direct-composition"
+
+#define PATCHED_CMDLINE_MAX 1024
+
 static BOOL WINAPI fake_CreateProcessA(
     LPCSTR lpApplicationName, LPSTR lpCommandLine,
     LPSECURITY_ATTRIBUTES lpProcessAttributes,
     LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles,
     DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory,
     LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation) {
-  char patched_cmdline[1024];
+  char patched_cmdline[PATCHED_CMDLINE_MAX];
   BOOL is_wallpaperui =
       (lpApplicationName &&
        ansi_contains_ci(lpApplicationName, "wallpaperui.exe")) ||
       (lpCommandLine && ansi_contains_ci(lpCommandLine, "wallpaperui.exe"));
+  BOOL is_webwallpaper =
+      (lpApplicationName &&
+       ansi_contains_ci(lpApplicationName, "webwallpaper64.exe")) ||
+      (lpCommandLine && ansi_contains_ci(lpCommandLine, "webwallpaper64.exe"));
   if (is_wallpaperui && lpCommandLine) {
     char scale[32];
     DWORD scale_len = GetEnvironmentVariableA("WALLPIPER_WE_UI_SCALE_FACTOR",
@@ -59,6 +85,12 @@ static BOOL WINAPI fake_CreateProcessA(
                 lpCommandLine, scale);
       lpCommandLine = patched_cmdline;
     }
+  } else if (is_webwallpaper && lpCommandLine &&
+             lstrlenA(lpCommandLine) + lstrlenA(WEBWALLPAPER_EXTRA_ARGS_A) <
+                 PATCHED_CMDLINE_MAX) {
+    wsprintfA(patched_cmdline, "%s%s", lpCommandLine,
+              WEBWALLPAPER_EXTRA_ARGS_A);
+    lpCommandLine = patched_cmdline;
   }
 
   BOOL ok = real_CreateProcessA
@@ -90,11 +122,15 @@ static BOOL WINAPI fake_CreateProcessW(
     LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles,
     DWORD dwCreationFlags, LPVOID lpEnvironment, LPCWSTR lpCurrentDirectory,
     LPSTARTUPINFOW lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation) {
-  WCHAR patched_cmdline[1024];
+  WCHAR patched_cmdline[PATCHED_CMDLINE_MAX];
   BOOL is_wallpaperui =
       (lpApplicationName &&
        wide_contains_ci(lpApplicationName, L"wallpaperui.exe")) ||
       (lpCommandLine && wide_contains_ci(lpCommandLine, L"wallpaperui.exe"));
+  BOOL is_webwallpaper =
+      (lpApplicationName &&
+       wide_contains_ci(lpApplicationName, L"webwallpaper64.exe")) ||
+      (lpCommandLine && wide_contains_ci(lpCommandLine, L"webwallpaper64.exe"));
   if (is_wallpaperui && lpCommandLine) {
     char scale[32];
     DWORD scale_len = GetEnvironmentVariableA("WALLPIPER_WE_UI_SCALE_FACTOR",
@@ -104,6 +140,12 @@ static BOOL WINAPI fake_CreateProcessW(
                 lpCommandLine, scale);
       lpCommandLine = patched_cmdline;
     }
+  } else if (is_webwallpaper && lpCommandLine &&
+             lstrlenW(lpCommandLine) + lstrlenW(WEBWALLPAPER_EXTRA_ARGS_W) <
+                 PATCHED_CMDLINE_MAX) {
+    wsprintfW(patched_cmdline, L"%s%s", lpCommandLine,
+              WEBWALLPAPER_EXTRA_ARGS_W);
+    lpCommandLine = patched_cmdline;
   }
 
   BOOL ok = real_CreateProcessW

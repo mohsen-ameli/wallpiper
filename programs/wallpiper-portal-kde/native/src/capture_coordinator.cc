@@ -72,6 +72,36 @@ double xwaylandGlobalScale() {
   return scale > 0.0 ? scale : 1.0;
 }
 
+/*
+ * QCursor::pos() is in KWin's logical (scaled) global space. Wine's Wayland
+ * driver instead puts the primary output at (0,0) and lays the others out in
+ * physical pixels: each output's origin is its logical offset from the
+ * primary times that output's scale (e.g. a 1.25x laptop panel left of a 1x
+ * primary sits at x = -1536 * 1.25 = -1920). Map the cursor the same way so
+ * GetCursorPos()/web-wallpaper input inside Wine lands under the real cursor.
+ */
+QPoint toWineCursorSpace(const QPoint &logicalPos) {
+  QScreen *primary = QGuiApplication::primaryScreen();
+  QScreen *screen = QGuiApplication::screenAt(logicalPos);
+  if (!screen) {
+    screen = primary;
+  }
+  if (!screen || !primary) {
+    return logicalPos;
+  }
+  const double scale = screen->devicePixelRatio() > 0.0
+                           ? screen->devicePixelRatio()
+                           : 1.0;
+  const QPoint origin = screen->geometry().topLeft();
+  const QPoint primaryOrigin = primary->geometry().topLeft();
+  const double x = (origin.x() - primaryOrigin.x()) * scale +
+                   (logicalPos.x() - origin.x()) * scale;
+  const double y = (origin.y() - primaryOrigin.y()) * scale +
+                   (logicalPos.y() - origin.y()) * scale;
+  return QPoint(static_cast<int>(std::floor(x)),
+                static_cast<int>(std::floor(y)));
+}
+
 WallpiperProtocol::MonitorGeometry
 predictedXWaylandRect(const WallpiperProtocol::MonitorGeometry &real,
                       double globalScale) {
@@ -176,8 +206,9 @@ CaptureCoordinator::CaptureCoordinator(QObject *parent)
           [this]() { retryPendingBufs(); });
 
   m_cursorTimer->setInterval(kCursorSampleIntervalMs);
+  m_cursorTimer->setTimerType(Qt::PreciseTimer);
   connect(m_cursorTimer, &QTimer::timeout, this, [this]() {
-    QPoint pos = QCursor::pos();
+    QPoint pos = toWineCursorSpace(QCursor::pos());
     m_cursorX = pos.x();
     m_cursorY = pos.y();
   });
